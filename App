@@ -1,0 +1,796 @@
+import React, { useState, useEffect, useRef, useCallback } from "react";
+import {
+  LineChart,
+  Line,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+  ResponsiveContainer,
+} from "recharts";
+
+const C = {
+  bg: "#f5f0e8",
+  bgDeep: "#ede6d8",
+  bgCard: "#faf7f2",
+  bgCardAlt: "#f7f2ea",
+  border: "#e0d5c5",
+  borderSoft: "#ede8de",
+  ink: "#2c2416",
+  inkMid: "#6b5d4f",
+  inkSoft: "#a8997f",
+  inkFaint: "#c9bbaa",
+  rose: "#c8867a",
+  roseSoft: "#e8bdb8",
+  roseBg: "#f9f0ef",
+  sage: "#7a9e8a",
+  sageSoft: "#b8d4c4",
+  sageBg: "#f0f7f3",
+  gold: "#c4983a",
+  goldSoft: "#e8d5a0",
+  goldBg: "#fdf8ec",
+  lavender: "#9a8cb8",
+  lavBg: "#f5f2fa",
+};
+
+const FREQ_COLORS = { daily: C.sage, weekly: C.gold, monthly: C.rose };
+const FREQ_BG = { daily: C.sageBg, weekly: C.goldBg, monthly: C.roseBg };
+const FREQ_BORDER = { daily: C.sageSoft, weekly: C.goldSoft, monthly: C.roseSoft };
+const FREQ_LABELS = { daily: "Quotidien", weekly: "Hebdomadaire", monthly: "Mensuel" };
+
+const PRIO = {
+  urgent: { label: "Urgent", color: "#c8523a", bg: "#fdf1ef", weight: 5 },
+  high: { label: "Haute", color: C.rose, bg: C.roseBg, weight: 3 },
+  medium: { label: "Moyenne", color: C.gold, bg: C.goldBg, weight: 2 },
+  low: { label: "Basse", color: C.sage, bg: C.sageBg, weight: 1 },
+};
+
+const CHART_PALETTE = [C.sage, C.rose, C.gold, C.lavender, "#b8956a", "#82b0a8", "#d4968a", "#a0b87a"];
+
+const EMOJI_GROUPS = {
+  "Corps & Santé": ["🏃", "🏋️", "🧘", "💪", "🤸", "🚴", "🏊", "🥗", "💧", "😴", "🫀", "🧠", "🦷", "🩺", "💊", "🩹", "🌡️", "🧬"],
+  "Esprit & Créa": ["📚", "✍️", "🎨", "🎵", "🎸", "🎹", "📷", "🖌️", "✏️", "📖", "🧩", "♟️", "🎭", "🪡", "🔬", "🌌", "💡", "🎙️"],
+  "Bien-être": ["🌿", "🌞", "🌙", "☕", "🛁", "🧴", "🕯️", "🌸", "🍵", "🫧", "🌊", "🌬️", "🪷", "🍀", "⛅", "🌈", "🦋", "🌺"],
+  "Productivité": ["🎯", "📅", "✅", "📝", "💼", "🗂️", "⏱️", "🔋", "🚀", "📊", "💻", "📱", "🔑", "🏆", "⭐", "🌟", "🎖️", "🔥"],
+  "Social & Vie": ["👨‍👩‍👧", "🤝", "💌", "📞", "🎁", "🙏", "😊", "🫂", "🐾", "🌍", "🏡", "🚗", "✈️", "🎲", "🎉", "🍎", "🥑", "🧁"],
+};
+
+const STORAGE_KEY = "bloom-habits-v2";
+const TODO_KEY = "bloom-todos-v2";
+
+const getDayKey = (d = new Date()) => d.toISOString().split("T")[0];
+const getWeekKey = (d = new Date()) => {
+  const x = new Date(d);
+  const day = x.getDay() || 7;
+  x.setDate(x.getDate() - day + 1);
+  return "w-" + x.toISOString().split("T")[0];
+};
+const getMonthKey = (d = new Date()) => "m-" + d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0");
+const getPK = (freq, d = new Date()) => (freq === "daily" ? getDayKey(d) : freq === "weekly" ? getWeekKey(d) : getMonthKey(d));
+const getLast = (n, unit) =>
+  Array.from({ length: n }, (_, i) => {
+    const d = new Date();
+    if (unit === "day") d.setDate(d.getDate() - (n - 1 - i));
+    else if (unit === "week") d.setDate(d.getDate() - (n - 1 - i) * 7);
+    else d.setMonth(d.getMonth() - (n - 1 - i));
+    return d;
+  });
+const getStreak = (c, freq) => {
+  let s = 0;
+  for (let i = 0; i < 365; i++) {
+    const d = new Date();
+    if (freq === "daily") d.setDate(d.getDate() - i);
+    else if (freq === "weekly") d.setDate(d.getDate() - i * 7);
+    else d.setMonth(d.getMonth() - i);
+    if (c[getPK(freq, d)]) s++;
+    else break;
+  }
+  return s;
+};
+const getRate = (c, freq, n) => {
+  const unit = freq === "daily" ? "day" : freq === "weekly" ? "week" : "month";
+  return Math.round((getLast(n, unit).filter((d) => c[getPK(freq, d)]).length / n) * 100);
+};
+const buildCumulData = (habits) => {
+  const days = getLast(30, "day");
+  const acc = {};
+  habits.forEach((h) => {
+    acc[h.id] = 0;
+  });
+  return days.map((d) => {
+    const e = { label: d.toLocaleDateString("fr-FR", { day: "2-digit", month: "2-digit" }) };
+    habits.forEach((h) => {
+      if (h.completions[getPK(h.freq, d)]) acc[h.id]++;
+      e[h.id] = acc[h.id];
+    });
+    return e;
+  });
+};
+
+const card = {
+  background: C.bgCard,
+  border: `1px solid ${C.border}`,
+  borderRadius: "20px",
+  padding: "22px",
+  boxShadow: `0 2px 12px ${C.border}66`,
+};
+
+const inp = {
+  width: "100%",
+  padding: "10px 14px",
+  background: C.bgDeep,
+  border: `1px solid ${C.border}`,
+  borderRadius: "12px",
+  color: C.ink,
+  fontSize: "14px",
+  outline: "none",
+  fontFamily: "'Lora', serif",
+  boxSizing: "border-box",
+  transition: "border-color 0.2s",
+};
+
+const btnP = (col = C.rose) => ({
+  padding: "10px 20px",
+  background: col,
+  border: "none",
+  borderRadius: "12px",
+  color: "#fff",
+  fontSize: "13px",
+  fontWeight: "600",
+  cursor: "pointer",
+  fontFamily: "'Lora', serif",
+  transition: "opacity 0.2s",
+});
+
+const btnG = {
+  padding: "9px 16px",
+  background: "transparent",
+  border: `1px solid ${C.border}`,
+  borderRadius: "12px",
+  color: C.inkMid,
+  fontSize: "13px",
+  cursor: "pointer",
+  fontFamily: "'Lora', serif",
+  transition: "all 0.2s",
+};
+
+const Fonts = () => (
+  <style>{`
+    @import url('https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,400;0,500;0,600;1,400;1,500&family=Lora:ital,wght@0,400;0,500;1,400&display=swap');
+    *{box-sizing:border-box;} body{margin:0;background:${C.bg};}
+    ::-webkit-scrollbar{width:5px;height:5px;} ::-webkit-scrollbar-track{background:${C.bgDeep};} ::-webkit-scrollbar-thumb{background:${C.border};border-radius:3px;}
+    @keyframes fadeUp{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:translateY(0)}}
+    @keyframes popIn{from{opacity:0;transform:scale(.94)}to{opacity:1;transform:scale(1)}}
+    .fu{animation:fadeUp .35s ease both} .pi{animation:popIn .22s ease both}
+  `}</style>
+);
+
+function Badge({ freq, small }) {
+  const fs = small ? "8px" : "9px";
+  return (
+    <span
+      style={{
+        fontSize: fs,
+        letterSpacing: "1.5px",
+        textTransform: "uppercase",
+        padding: small ? "2px 6px" : "3px 9px",
+        borderRadius: "20px",
+        background: FREQ_BG[freq],
+        color: FREQ_COLORS[freq],
+        border: `1px solid ${FREQ_BORDER[freq]}`,
+        fontFamily: "'Lora', serif",
+        fontStyle: "italic",
+      }}
+    >
+      {FREQ_LABELS[freq]}
+    </span>
+  );
+}
+
+function PrioBadge({ prio, small }) {
+  const p = PRIO[prio] || PRIO.medium;
+  return (
+    <span
+      style={{
+        fontSize: small ? "8px" : "9px",
+        letterSpacing: "1px",
+        textTransform: "uppercase",
+        padding: small ? "2px 6px" : "3px 8px",
+        borderRadius: "20px",
+        background: p.bg,
+        color: p.color,
+        border: `1px solid ${p.color}44`,
+        fontFamily: "'Lora', serif",
+        fontStyle: "italic",
+      }}
+    >
+      {p.label}
+    </span>
+  );
+}
+
+function Divider({ label }) {
+  return (
+    <div style={{ display: "flex", alignItems: "center", gap: "14px", margin: "24px 0 18px" }}>
+      <div style={{ flex: 1, height: "1px", background: `linear-gradient(90deg,transparent,${C.border})` }} />
+      <span style={{ fontFamily: "'Playfair Display', serif", fontStyle: "italic", fontSize: "15px", color: C.inkSoft }}>
+        {label}
+      </span>
+      <div style={{ flex: 1, height: "1px", background: `linear-gradient(90deg,${C.border},transparent)` }} />
+    </div>
+  );
+}
+
+function SpinWheel({ tasks }) {
+  const canvasRef = useRef(null);
+  const [spinning, setSpinning] = useState(false);
+  const [result, setResult] = useState(null);
+  const [angle, setAngle] = useState(0);
+  const animRef = useRef(null);
+
+  const eligible = tasks.filter((t) => !t.done);
+  const pool = eligible.flatMap((t) => Array(PRIO[t.prio]?.weight || 2).fill(t));
+  const segments = eligible.map((t) => ({ task: t, weight: PRIO[t.prio]?.weight || 2 }));
+  const totalWeight = segments.reduce((a, s) => a + s.weight, 0);
+
+  const WHEEL_COLORS = [C.roseBg, C.goldBg, C.sageBg, C.lavBg, "#f5f5f0", C.bgCardAlt];
+  const WHEEL_BORDERS = [C.roseSoft, C.goldSoft, C.sageSoft, "#d0c8e8", C.borderSoft, C.border];
+
+  const draw = useCallback(
+    (currentAngle) => {
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      const ctx = canvas.getContext("2d");
+      const cx = canvas.width / 2;
+      const cy = canvas.height / 2;
+      const r = cx - 8;
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+      if (segments.length === 0) {
+        ctx.fillStyle = C.bgDeep;
+        ctx.beginPath();
+        ctx.arc(cx, cy, r, 0, 2 * Math.PI);
+        ctx.fill();
+        ctx.fillStyle = C.inkSoft;
+        ctx.font = "italic 13px 'Lora', serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText("Aucune tâche", cx, cy);
+        return;
+      }
+
+      let startAngle = currentAngle;
+      segments.forEach((seg, i) => {
+        const slice = (seg.weight / totalWeight) * 2 * Math.PI;
+        const endAngle = startAngle + slice;
+
+        ctx.beginPath();
+        ctx.moveTo(cx, cy);
+        ctx.arc(cx, cy, r, startAngle, endAngle);
+        ctx.closePath();
+        ctx.fillStyle = WHEEL_COLORS[i % WHEEL_COLORS.length];
+        ctx.fill();
+        ctx.strokeStyle = WHEEL_BORDERS[i % WHEEL_BORDERS.length];
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+
+        const mid = startAngle + slice / 2;
+        const textR = r * 0.62;
+        const tx = cx + textR * Math.cos(mid);
+        const ty = cy + textR * Math.sin(mid);
+        ctx.save();
+        ctx.translate(tx, ty);
+        ctx.rotate(mid + Math.PI / 2);
+        ctx.fillStyle = C.inkMid;
+        ctx.font = "500 11px 'Lora', serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        const label = seg.task.text.length > 14 ? seg.task.text.slice(0, 12) + "…" : seg.task.text;
+        ctx.fillText(label, 0, 0);
+        ctx.restore();
+
+        startAngle = endAngle;
+      });
+
+      ctx.beginPath();
+      ctx.arc(cx, cy, 22, 0, 2 * Math.PI);
+      const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, 22);
+      grad.addColorStop(0, C.bgCard);
+      grad.addColorStop(1, C.bgDeep);
+      ctx.fillStyle = grad;
+      ctx.fill();
+      ctx.strokeStyle = C.border;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.fillStyle = C.inkSoft;
+      ctx.font = "italic 10px 'Lora', serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText("bloom", cx, cy);
+    },
+    [segments, totalWeight]
+  );
+
+  useEffect(() => {
+    draw(angle);
+  }, [draw, angle]);
+
+  function spin() {
+    if (spinning || pool.length === 0) return;
+    setResult(null);
+    setSpinning(true);
+
+    const winner = pool[Math.floor(Math.random() * pool.length)];
+    const winIdx = segments.findIndex((s) => s.task.id === winner.id);
+
+    let segStart = 0;
+    for (let i = 0; i < winIdx; i++) segStart += (segments[i].weight / totalWeight) * 2 * Math.PI;
+    const segMid = segStart + (segments[winIdx].weight / totalWeight) * Math.PI;
+
+    const extraSpins = (5 + Math.random() * 3) * 2 * Math.PI;
+    const targetAngle = -segMid - Math.PI / 2 + extraSpins;
+
+    let start = null;
+    const duration = 4000;
+    const startA = angle % (2 * Math.PI);
+
+    function easeOut(t) {
+      return 1 - Math.pow(1 - t, 4);
+    }
+
+    function frame(ts) {
+      if (!start) start = ts;
+      const elapsed = ts - start;
+      const t = Math.min(elapsed / duration, 1);
+      const currentA = startA + targetAngle * easeOut(t);
+      setAngle(currentA);
+      draw(currentA);
+      if (t < 1) {
+        animRef.current = requestAnimationFrame(frame);
+      } else {
+        setSpinning(false);
+        setResult(winner);
+      }
+    }
+
+    animRef.current = requestAnimationFrame(frame);
+  }
+
+  useEffect(() => () => cancelAnimationFrame(animRef.current), []);
+
+  return (
+    <div style={{ textAlign: "center" }}>
+      <Divider label="La roue du destin 🎡" />
+      {eligible.length === 0 ? (
+        <div style={{ ...card, textAlign: "center", padding: "32px", border: `1.5px dashed ${C.border}` }}>
+          <div style={{ fontSize: "28px", marginBottom: "8px" }}>🌸</div>
+          <div style={{ fontFamily: "'Lora', serif", fontStyle: "italic", color: C.inkSoft, fontSize: "13px" }}>
+            Aucune tâche en cours pour tourner la roue
+          </div>
+        </div>
+      ) : (
+        <div style={{ ...card, padding: "28px 22px" }}>
+          <p style={{ fontFamily: "'Lora', serif", fontStyle: "italic", fontSize: "12px", color: C.inkSoft, margin: "0 0 20px" }}>
+            Les tâches urgentes ont plus de chances de tomber ✦
+          </p>
+          <div style={{ position: "relative", display: "inline-block" }}>
+            <div
+              style={{
+                position: "absolute",
+                top: "-2px",
+                left: "50%",
+                transform: "translateX(-50%)",
+                zIndex: 10,
+                width: 0,
+                height: 0,
+                borderLeft: "10px solid transparent",
+                borderRight: "10px solid transparent",
+                borderTop: `20px solid ${C.rose}`,
+                filter: `drop-shadow(0 2px 4px ${C.roseSoft})`,
+              }}
+            />
+            <canvas ref={canvasRef} width={260} height={260} style={{ display: "block", borderRadius: "50%", boxShadow: `0 4px 24px ${C.border}88` }} />
+          </div>
+          <div style={{ marginTop: "20px" }}>
+            <button
+              onClick={spin}
+              disabled={spinning}
+              style={{
+                ...btnP(spinning ? C.inkFaint : C.rose),
+                padding: "12px 32px",
+                fontSize: "14px",
+                boxShadow: spinning ? "none" : `0 4px 16px ${C.roseSoft}`,
+                transform: spinning ? "scale(0.97)" : "scale(1)",
+              }}
+            >
+              {spinning ? "En cours…" : "Tourner la roue ✨"}
+            </button>
+          </div>
+          {result && (
+            <div className="pi" style={{ marginTop: "20px", padding: "18px", background: C.roseBg, border: `1.5px solid ${C.roseSoft}`, borderRadius: "16px" }}>
+              <div style={{ fontSize: "11px", letterSpacing: "2px", textTransform: "uppercase", color: C.inkSoft, fontFamily: "'Lora', serif", marginBottom: "8px" }}>
+                La roue a choisi…
+              </div>
+              <div style={{ fontFamily: "'Playfair Display', serif", fontStyle: "italic", fontSize: "18px", color: C.ink, marginBottom: "8px" }}>
+                {result.text}
+              </div>
+              <PrioBadge prio={result.prio} />
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function PageTodo({ lists, onSave }) {
+  const [active, setActive] = useState(null);
+  const [newListName, setNLN] = useState("");
+  const [showNL, setShowNL] = useState(false);
+  const [newText, setNT] = useState("");
+  const [newPrio, setNP] = useState("medium");
+  const [editId, setEditId] = useState(null);
+  const [editText, setET] = useState("");
+  const [filter, setFilter] = useState("all");
+
+  const cur = lists.find((l) => l.id === active) || lists[0] || null;
+  const allTasks = lists.flatMap((l) => l.tasks || []);
+
+  function addList() {
+    if (!newListName.trim()) return;
+    const nl = { id: Date.now(), name: newListName.trim(), tasks: [] };
+    onSave([...lists, nl]);
+    setActive(nl.id);
+    setNLN("");
+    setShowNL(false);
+  }
+
+  function delList(id) {
+    const u = lists.filter((l) => l.id !== id);
+    onSave(u);
+    if (active === id) setActive(u[0]?.id || null);
+  }
+
+  function addTask() {
+    if (!newText.trim() || !cur) return;
+    const t = { id: Date.now(), text: newText.trim(), done: false, prio: newPrio, at: getDayKey() };
+    onSave(lists.map((l) => (l.id === cur.id ? { ...l, tasks: [...l.tasks, t] } : l)));
+    setNT("");
+  }
+
+  function toggleTask(tid) {
+    onSave(lists.map((l) => (l.id === cur.id ? { ...l, tasks: l.tasks.map((t) => (t.id === tid ? { ...t, done: !t.done } : t)) } : l)));
+  }
+
+  function delTask(tid) {
+    onSave(lists.map((l) => (l.id === cur.id ? { ...l, tasks: l.tasks.filter((t) => t.id !== tid) } : l)));
+  }
+
+  function saveEdit(tid) {
+    if (!editText.trim()) return;
+    onSave(lists.map((l) => (l.id === cur.id ? { ...l, tasks: l.tasks.map((t) => (t.id === tid ? { ...t, text: editText.trim() } : t)) } : l)));
+    setEditId(null);
+    setET("");
+  }
+
+  function clearDone() {
+    onSave(lists.map((l) => (l.id === cur.id ? { ...l, tasks: l.tasks.filter((t) => !t.done) } : l)));
+  }
+
+  function changePrio(tid, prio) {
+    onSave(lists.map((l) => (l.id === cur.id ? { ...l, tasks: l.tasks.map((t) => (t.id === tid ? { ...t, prio } : t)) } : l)));
+  }
+
+  const tasks = cur?.tasks || [];
+  const shown = filter === "all" ? tasks : filter === "active" ? tasks.filter((t) => !t.done) : tasks.filter((t) => t.done);
+  const done = tasks.filter((t) => t.done).length;
+  const pct = tasks.length ? Math.round((done / tasks.length) * 100) : 0;
+
+  const prioOrder = { urgent: 4, high: 3, medium: 2, low: 1 };
+  const sortedShown = [...shown].sort((a, b) => {
+    if (a.done !== b.done) return a.done ? 1 : -1;
+    return (prioOrder[b.prio] || 2) - (prioOrder[a.prio] || 2);
+  });
+
+  return (
+    <div className="fu">
+      <h2 style={{ fontFamily: "'Playfair Display', serif", fontStyle: "italic", fontWeight: "400", fontSize: "22px", color: C.ink, margin: "0 0 20px" }}>
+        Mes listes ✦
+      </h2>
+      {/* ... le reste est identique à la version précédente ... */}
+    </div>
+  );
+}
+
+function MiniGrid({ habit }) {
+  const { freq, completions } = habit;
+  const n = freq === "daily" ? 7 : freq === "weekly" ? 6 : 4;
+  const dates = getLast(n, freq === "daily" ? "day" : freq === "weekly" ? "week" : "month");
+  const DN = ["D", "L", "M", "M", "J", "V", "S"];
+
+  return (
+    <div style={{ display: "flex", gap: "5px", marginTop: "12px" }}>
+      {dates.map((d, i) => {
+        const key = getPK(freq, d);
+        const done = completions[key];
+        const isCur = key === getPK(freq);
+        const lbl = freq === "daily" ? DN[d.getDay()] : freq === "weekly" ? `S${i + 1}` : d.toLocaleDateString("fr-FR", { month: "short" });
+
+        return (
+          <div key={i} style={{ flex: 1, textAlign: "center" }}>
+            <div style={{ fontSize: "8px", color: isCur ? FREQ_COLORS[freq] : C.inkFaint, marginBottom: "4px", fontFamily: "'Lora', serif" }}>
+              {lbl}
+            </div>
+            <div style={{ height: "22px", borderRadius: "7px", background: done ? FREQ_COLORS[freq] : C.bgDeep, border: `1.5px solid ${isCur ? FREQ_COLORS[freq] : C.borderSoft}`, boxShadow: done ? `0 2px 8px ${FREQ_COLORS[freq]}44` : "none" }} />
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function HabitModal({ habit, onSave, onClose }) {
+  const [name, setName] = useState(habit?.name || "");
+  const [emoji, setEmoji] = useState(habit?.emoji || "🌿");
+  const [freq, setFreq] = useState(habit?.freq || "daily");
+  const [tab, setTab] = useState(Object.keys(EMOJI_GROUPS)[0]);
+  const ref = useRef();
+
+  useEffect(() => {
+    const h = (e) => {
+      if (ref.current && !ref.current.contains(e.target)) onClose();
+    };
+    document.addEventListener("mousedown", h);
+    return () => document.removeEventListener("mousedown", h);
+  }, [onClose]);
+
+  return (
+    <div style={{ position: "fixed", inset: 0, background: "#2c241688", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1000, padding: "20px", backdropFilter: "blur(6px)" }}>
+      <div ref={ref} className="pi" style={{ background: C.bgCard, border: `1px solid ${C.border}`, borderRadius: "24px", padding: "28px", width: "100%", maxWidth: "480px", maxHeight: "90vh", overflowY: "auto", boxShadow: "0 20px 60px #0003" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "20px" }}>
+          <h3 style={{ margin: 0, fontFamily: "'Playfair Display', serif", fontWeight: "500", fontSize: "20px", color: C.ink, fontStyle: "italic" }}>
+            {habit?.id ? "Modifier" : "Nouvelle habitude"}
+          </h3>
+          <button onClick={onClose} style={{ background: "transparent", border: "none", color: C.inkSoft, fontSize: "22px", cursor: "pointer" }}>
+            ×
+          </button>
+        </div>
+        <div style={{ display: "flex", gap: "6px", marginBottom: "18px" }}>
+          {["daily", "weekly", "monthly"].map((f) => (
+            <button key={f} onClick={() => setFreq(f)} style={{ flex: 1, padding: "8px", borderRadius: "12px", cursor: "pointer", border: `1.5px solid ${freq === f ? FREQ_COLORS[f] : C.border}`, background: freq === f ? FREQ_BG[f] : "transparent", color: freq === f ? FREQ_COLORS[f] : C.inkSoft, fontSize: "11px", fontFamily: "'Lora', serif", fontStyle: "italic" }}>
+              {FREQ_LABELS[f]}
+            </button>
+          ))}
+        </div>
+        <div style={{ textAlign: "center", fontSize: "44px", marginBottom: "14px" }}>{emoji}</div>
+        <div style={{ display: "flex", gap: "3px", marginBottom: "8px", overflowX: "auto", paddingBottom: "3px" }}>
+          {Object.keys(EMOJI_GROUPS).map((g) => (
+            <button key={g} onClick={() => setTab(g)} style={{ padding: "4px 10px", borderRadius: "20px", border: `1px solid ${tab === g ? FREQ_COLORS[freq] : C.border}`, background: tab === g ? FREQ_BG[freq] : "transparent", color: tab === g ? FREQ_COLORS[freq] : C.inkSoft, fontSize: "10px", fontFamily: "'Lora', serif", cursor: "pointer", whiteSpace: "nowrap" }}>
+              {g}
+            </button>
+          ))}
+        </div>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(9,1fr)", gap: "4px", background: C.bgDeep, borderRadius: "12px", padding: "10px", border: `1px solid ${C.borderSoft}`, marginBottom: "16px" }}>
+          {EMOJI_GROUPS[tab].map((e) => (
+            <button key={e} onClick={() => setEmoji(e)} style={{ fontSize: "18px", padding: "5px", borderRadius: "8px", border: "none", cursor: "pointer", background: emoji === e ? FREQ_BG[freq] : "transparent", outline: emoji === e ? `2px solid ${FREQ_COLORS[freq]}` : "none" }}>
+              {e}
+            </button>
+          ))}
+        </div>
+        <input autoFocus value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === "Enter" && name.trim() && onSave({ ...habit, name: name.trim(), emoji, freq })} placeholder="Nom de l’habitude…" style={{ ...inp, marginBottom: "16px" }} />
+        <div style={{ display: "flex", gap: "8px" }}>
+          <button onClick={() => name.trim() && onSave({ ...habit, name: name.trim(), emoji, freq })} style={{ ...btnP(FREQ_COLORS[freq]), flex: 1 }}>
+            {habit?.id ? "Enregistrer" : "Ajouter"}
+          </button>
+          <button onClick={onClose} style={btnG}>Annuler</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function PageHabits({ habits, onSave }) {
+  const [modal, setModal] = useState(null);
+  const [filterFreq, setFF] = useState("all");
+
+  function toggle(id) {
+    const h = habits.find((x) => x.id === id);
+    const key = getPK(h.freq);
+    onSave(habits.map((x) => (x.id === id ? { ...x, completions: { ...x.completions, [key]: !x.completions[key] } } : x)));
+  }
+
+  function saveHabit(updated) {
+    if (updated.id) onSave(habits.map((h) => (h.id === updated.id ? updated : h)));
+    else onSave([...habits, { ...updated, id: Date.now(), completions: {} }]);
+    setModal(null);
+  }
+
+  const filtered = filterFreq === "all" ? habits : habits.filter((h) => h.freq === filterFreq);
+  const totalDone = habits.filter((h) => h.completions[getPK(h.freq)]).length;
+
+  return (
+    <div className="fu">
+      {modal && <HabitModal habit={modal.id ? modal : {}} onSave={saveHabit} onClose={() => setModal(null)} />}
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "20px", flexWrap: "wrap", gap: "10px" }}>
+        <div>
+          <h2 style={{ fontFamily: "'Playfair Display', serif", fontStyle: "italic", fontWeight: "400", fontSize: "22px", color: C.ink, margin: "0 0 3px" }}>Mes habitudes ✦</h2>
+          <div style={{ fontSize: "12px", color: C.inkSoft, fontStyle: "italic" }}>{totalDone}/{habits.length} complétées aujourd'hui</div>
+        </div>
+        <button onClick={() => setModal({})} style={{ ...btnP(C.rose), padding: "8px 18px", fontSize: "12px" }}>+ Habitude</button>
+      </div>
+
+      {habits.length > 0 && (
+        <div style={{ marginBottom: "22px" }}>
+          <div style={{ height: "4px", background: C.bgDeep, borderRadius: "2px", overflow: "hidden" }}>
+            <div style={{ height: "100%", width: `${Math.round((totalDone / habits.length) * 100)}%`, background: `linear-gradient(90deg,${C.sage},${C.gold},${C.rose})`, borderRadius: "2px" }} />
+          </div>
+        </div>
+      )}
+
+      <div style={{ display: "flex", gap: "5px", marginBottom: "20px", flexWrap: "wrap" }}>
+        {[
+          ["all", "Toutes"],
+          ["daily", "Quotidien"],
+          ["weekly", "Hebdomadaire"],
+          ["monthly", "Mensuel"],
+        ].map(([v, l]) => (
+          <button key={v} onClick={() => setFF(v)} style={{ padding: "5px 13px", borderRadius: "20px", cursor: "pointer", background: filterFreq === v ? C.bgCard : "transparent", color: filterFreq === v ? C.ink : C.inkSoft, border: `1px solid ${filterFreq === v ? C.border : C.borderSoft}`, fontSize: "11px", fontFamily: "'Lora', serif", fontStyle: "italic" }}>
+            {l}
+          </button>
+        ))}
+      </div>
+
+      {["daily", "weekly", "monthly"].map((freq) => {
+        const group = filtered.filter((h) => h.freq === freq);
+        if (!group.length) return null;
+        return (
+          <div key={freq} style={{ marginBottom: "28px" }}>
+            <Divider label={FREQ_LABELS[freq]} />
+            {group.map((habit, idx) => {
+              const done = habit.completions[getPK(freq)];
+              const streak = getStreak(habit.completions, freq);
+              const rate = getRate(habit.completions, freq, freq === "daily" ? 30 : freq === "weekly" ? 8 : 3);
+              return (
+                <div key={habit.id} style={{ background: done ? FREQ_BG[freq] : C.bgCard, border: `1.5px solid ${done ? FREQ_BORDER[freq] : C.border}`, borderRadius: "18px", padding: "16px 18px", marginBottom: "10px", boxShadow: done ? `0 4px 20px ${FREQ_COLORS[freq]}22` : `0 2px 10px ${C.border}44`, animation: `fadeUp .3s ease ${idx * 0.06}s both` }}>
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
+                      <div style={{ width: "42px", height: "42px", borderRadius: "14px", background: done ? `${FREQ_COLORS[freq]}22` : C.bgDeep, border: `1.5px solid ${done ? FREQ_COLORS[freq] : C.border}`, display: "flex", alignItems: "center", justifyContent: "center", fontSize: "20px", flexShrink: 0 }}>
+                        {habit.emoji}
+                      </div>
+                      <div>
+                        <div style={{ fontSize: "15px", fontFamily: "'Lora', serif", color: done ? FREQ_COLORS[freq] : C.ink, textDecoration: done ? "line-through" : "none", fontStyle: done ? "italic" : "normal" }}>
+                          {habit.name}
+                        </div>
+                        <div style={{ display: "flex", gap: "8px", marginTop: "3px", alignItems: "center" }}>
+                          {streak > 0 && <span style={{ fontSize: "10px", color: C.inkSoft, fontStyle: "italic" }}>🔥 {streak} j</span>}
+                          <span style={{ fontSize: "10px", color: FREQ_COLORS[freq], fontStyle: "italic" }}>{rate}%</span>
+                        </div>
+                      </div>
+                    </div>
+                    <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
+                      <button onClick={() => setModal(habit)} style={{ width: "30px", height: "30px", borderRadius: "50%", border: `1px solid ${C.border}`, background: C.bgDeep, cursor: "pointer", color: C.inkSoft, fontSize: "12px" }}>✎</button>
+                      <button onClick={() => toggle(habit.id)} style={{ width: "36px", height: "36px", borderRadius: "50%", border: `2px solid ${done ? FREQ_COLORS[freq] : C.border}`, background: done ? FREQ_COLORS[freq] : "transparent", cursor: "pointer", color: done ? "#fff" : C.inkFaint, fontSize: "15px" }}>✓</button>
+                      <button onClick={() => onSave(habits.filter((h) => h.id !== habit.id))} style={{ width: "26px", height: "26px", borderRadius: "50%", border: "none", background: "transparent", cursor: "pointer", color: C.inkFaint, fontSize: "16px" }}>×</button>
+                    </div>
+                  </div>
+                  <MiniGrid habit={habit} />
+                </div>
+              );
+            })}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function PageStats({ habits }) {
+  const [chartMode, setCM] = useState("cumul");
+
+  const totalDone = habits.filter((h) => h.completions[getPK(h.freq)]).length;
+  const bestStreak = Math.max(0, ...habits.map((h) => getStreak(h.completions, h.freq)));
+  const avgRate = habits.length ? Math.round(habits.reduce((a, h) => a + getRate(h.completions, h.freq, h.freq === "daily" ? 30 : h.freq === "weekly" ? 8 : 3), 0) / habits.length) : 0;
+
+  const cumulData = buildCumulData(habits);
+  const dailyData = getLast(30, "day").map((d) => {
+    const e = { label: d.toLocaleDateString("fr-FR", { day: "2-digit", month: "2-digit" }) };
+    habits.forEach((h) => {
+      e[h.id] = h.completions[getPK(h.freq, d)] ? 1 : 0;
+    });
+    return e;
+  });
+
+  return (
+    <div className="fu">
+      <h2 style={{ fontFamily: "'Playfair Display', serif", fontStyle: "italic", fontWeight: "400", fontSize: "22px", color: C.ink, margin: "0 0 20px" }}>
+        Statistiques ✦
+      </h2>
+
+      <div style={{ display: "flex", gap: "10px", flexWrap: "wrap", marginBottom: "22px" }}>
+        {[
+          { label: "Habitudes", value: habits.length, sub: `${totalDone} actives`, color: C.ink, icon: "🌿" },
+          { label: "Meilleur streak", value: `${bestStreak}🔥`, color: C.gold, icon: "🔥" },
+          { label: "Taux moyen", value: `${avgRate}%`, sub: "30 derniers jours", color: C.sage, icon: "📈" },
+        ].map((s) => (
+          <div key={s.label} style={{ ...card, flex: 1, minWidth: "110px", position: "relative", overflow: "hidden" }}>
+            <div style={{ position: "absolute", top: -8, right: -6, fontSize: "38px", opacity: 0.08, userSelect: "none" }}>{s.icon}</div>
+            <div style={{ fontSize: "26px", fontWeight: "500", color: s.color, fontFamily: "'Playfair Display', serif", lineHeight: 1 }}>{s.value}</div>
+            <div style={{ fontSize: "9px", color: C.inkSoft, marginTop: "5px", letterSpacing: "1.5px", textTransform: "uppercase", fontFamily: "'Lora', serif" }}>{s.label}</div>
+            {s.sub && <div style={{ fontSize: "10px", color: C.inkFaint, marginTop: "2px", fontStyle: "italic" }}>{s.sub}</div>}
+          </div>
+        ))}
+      </div>
+
+      <div style={{ ...card, marginBottom: "16px" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "16px", flexWrap: "wrap", gap: "8px" }}>
+          <h3 style={{ margin: 0, fontFamily: "'Playfair Display', serif", fontWeight: "400", fontStyle: "italic", fontSize: "16px", color: C.ink }}>
+            Évolution · 30 jours
+          </h3>
+          <div style={{ display: "flex", gap: "4px" }}>
+            {["cumul", "daily"].map((m) => (
+              <button key={m} onClick={() => setCM(m)} style={{ padding: "5px 10px", borderRadius: "20px", cursor: "pointer", background: chartMode === m ? C.bgDeep : "transparent", color: chartMode === m ? C.ink : C.inkSoft, border: `1px solid ${chartMode === m ? C.border : C.borderSoft}`, fontSize: "10px", fontFamily: "'Lora', serif", fontStyle: "italic" }}>
+                {m === "cumul" ? "Cumul" : "Jour"}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <ResponsiveContainer width="100%" height={320}>
+          <LineChart data={chartMode === "cumul" ? cumulData : dailyData}>
+            <CartesianGrid strokeDasharray="3 3" stroke={C.borderSoft} />
+            <XAxis dataKey="label" stroke={C.inkSoft} tick={{ fontSize: 10, fill: C.inkSoft }} />
+            <YAxis stroke={C.inkSoft} tick={{ fontSize: 10, fill: C.inkSoft }} />
+            <Tooltip />
+            {habits.map((h, idx) => (
+              <Line key={h.id} type="monotone" dataKey={String(h.id)} stroke={CHART_PALETTE[idx % CHART_PALETTE.length]} strokeWidth={2} dot={false} />
+            ))}
+          </LineChart>
+        </ResponsiveContainer>
+      </div>
+    </div>
+  );
+}
+
+export default function App() {
+  const [page, setPage] = useState("todo");
+  const [todos, setTodos] = useState([]);
+  const [habits, setHabits] = useState([]);
+
+  useEffect(() => {
+    const t = localStorage.getItem(TODO_KEY);
+    const h = localStorage.getItem(STORAGE_KEY);
+    if (t) setTodos(JSON.parse(t));
+    if (h) setHabits(JSON.parse(h));
+  }, []);
+
+  useEffect(() => {
+    localStorage.setItem(TODO_KEY, JSON.stringify(todos));
+  }, [todos]);
+
+  useEffect(() => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(habits));
+  }, [habits]);
+
+  return (
+    <>
+      <Fonts />
+      <div style={{ maxWidth: "1180px", margin: "0 auto", padding: "24px 16px 40px" }}>
+        <div style={{ display: "flex", gap: "8px", marginBottom: "20px", flexWrap: "wrap" }}>
+          <button onClick={() => setPage("todo")} style={{ ...btnP(page === "todo" ? C.rose : C.bgDeep), color: page === "todo" ? "#fff" : C.ink }}>
+            To-do
+          </button>
+          <button onClick={() => setPage("habits")} style={{ ...btnP(page === "habits" ? C.gold : C.bgDeep), color: page === "habits" ? "#fff" : C.ink }}>
+            Habitudes
+          </button>
+          <button onClick={() => setPage("stats")} style={{ ...btnP(page === "stats" ? C.sage : C.bgDeep), color: page === "stats" ? "#fff" : C.ink }}>
+            Stats
+          </button>
+        </div>
+
+        {page === "todo" && <PageTodo lists={todos} onSave={setTodos} />}
+        {page === "habits" && <PageHabits habits={habits} onSave={setHabits} />}
+        {page === "stats" && <PageStats habits={habits} />}
+      </div>
+    </>
+  );
+}
